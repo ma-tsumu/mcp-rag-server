@@ -170,9 +170,9 @@ def index_documents(directory_path, chunk_size=500, chunk_overlap=100, increment
                 # レジストリに存在しない、またはハッシュ値が変更されている場合のみ処理
                 if (
                     str_path not in file_registry
-                    or file_registry[str_path]["hash"] != current_metadata["hash"]
-                    or file_registry[str_path]["mtime"] != current_metadata["mtime"]
-                    or file_registry[str_path]["size"] != current_metadata["size"]
+                    or file_registry[str_path].get("hash") != current_metadata.get("hash")
+                    or file_registry[str_path].get("mtime") != current_metadata.get("mtime")
+                    or file_registry[str_path].get("size") != current_metadata.get("size")
                 ):
                     files_to_process.append(file_path)
                     # レジストリを更新

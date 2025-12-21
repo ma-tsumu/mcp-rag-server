@@ -157,6 +157,8 @@ class RAGService:
         except Exception as e:
             processing_time = time.time() - start_time
             self.logger.error(f"インデックス化中にエラーが発生しました: {str(e)}")
+            import traceback
+            self.logger.error(f"詳細なエラー情報:\n{traceback.format_exc()}")
 
             return {"document_count": document_count, "processing_time": processing_time, "success": False, "error": str(e)}
 

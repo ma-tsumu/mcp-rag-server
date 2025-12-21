@@ -192,13 +192,23 @@ class DocumentProcessor:
         Returns:
             ファイルのメタデータ（ハッシュ値、最終更新日時など）
         """
-        file_stat = os.stat(file_path)
-        return {
-            "hash": self.calculate_file_hash(file_path),
-            "mtime": file_stat.st_mtime,
-            "size": file_stat.st_size,
-            "path": file_path,
-        }
+        try:
+            file_stat = os.stat(file_path)
+            return {
+                "hash": self.calculate_file_hash(file_path),
+                "mtime": file_stat.st_mtime,
+                "size": file_stat.st_size,
+                "path": file_path,
+            }
+        except Exception as e:
+            self.logger.error(f"ファイル '{file_path}' のメタデータ取得に失敗しました: {str(e)}")
+            # エラーが発生した場合は、デフォルト値を返す
+            return {
+                "hash": f"error-{int(time.time())}",
+                "mtime": 0,
+                "size": 0,
+                "path": file_path,
+            }
 
     def load_file_registry(self, processed_dir: str) -> Dict[str, Dict[str, Any]]:
         """
@@ -383,9 +393,9 @@ class DocumentProcessor:
                 # レジストリに存在しない、またはハッシュ値が変更されている場合のみ処理
                 if (
                     str_path not in file_registry
-                    or file_registry[str_path]["hash"] != current_metadata["hash"]
-                    or file_registry[str_path]["mtime"] != current_metadata["mtime"]
-                    or file_registry[str_path]["size"] != current_metadata["size"]
+                    or file_registry[str_path].get("hash") != current_metadata.get("hash")
+                    or file_registry[str_path].get("mtime") != current_metadata.get("mtime")
+                    or file_registry[str_path].get("size") != current_metadata.get("size")
                 ):
                     files_to_process.append(file_path)
                     # レジストリを更新
