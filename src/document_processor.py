@@ -64,7 +64,8 @@ class DocumentProcessor:
 
             # テキストファイル（マークダウン含む）の場合
             if ext in self.SUPPORTED_EXTENSIONS["text"]:
-                with open(file_path, "r", encoding="utf-8") as f:
+                absolute_path = os.path.abspath(os.path.expanduser(file_path))
+                with open(absolute_path, "r", encoding="utf-8") as f:
                     content = f.read()
                     # NUL文字を削除
                     content = content.replace("\x00", "")
@@ -101,8 +102,12 @@ class DocumentProcessor:
             Exception: 変換に失敗した場合
         """
         try:
-            # ファイルURIを作成
-            file_uri = f"file://{os.path.abspath(file_path)}"
+            # ファイルURIを作成 - 相対パスを正しく解決してURLエンコード
+            absolute_path = os.path.abspath(os.path.expanduser(file_path))
+            from urllib.parse import quote
+            # パス区切り文字（/）以外をURLエンコード
+            encoded_path = quote(absolute_path, safe='/')
+            file_uri = f"file://{encoded_path}"
 
             # markitdownを使用して変換
             markdown_content = markitdown.MarkItDown().convert_uri(file_uri).markdown
@@ -440,3 +445,64 @@ class DocumentProcessor:
                 validation_results[metadata_file] = errors
             
         return validation_results
+
+    def get_files_in_directory(self, source_dir: str) -> List[str]:
+        """
+        ディレクトリ内の対象ファイルのリストを取得します。
+
+        Args:
+            source_dir: ソースディレクトリのパス
+
+        Returns:
+            ファイルパスのリスト
+        """
+        if not os.path.exists(source_dir):
+            return []
+
+        files = []
+        supported_extensions = set()
+        
+        # サポートする拡張子を収集
+        for ext_list in self.SUPPORTED_EXTENSIONS.values():
+            supported_extensions.update(ext_list)
+
+        # ディレクトリを再帰的に検索
+        for root, dirs, file_names in os.walk(source_dir):
+            for file_name in file_names:
+                file_path = os.path.join(root, file_name)
+                extension = Path(file_path).suffix.lower()
+                
+                # サポートされている拡張子のファイルのみを含める
+                if extension in supported_extensions:
+                    files.append(file_path)
+
+        return files
+
+    def get_file_metadata(self, file_path: str, source_dir: str = None) -> Dict[str, Any]:
+        """
+        指定されたファイルのメタデータを取得します。
+
+        Args:
+            file_path: ファイルパス
+            source_dir: ソースディレクトリパス（指定しない場合はファイルのディレクトリを使用）
+
+        Returns:
+            ファイルのメタデータ辞書
+        """
+        try:
+            # ファイルが存在しない場合は空の辞書を返す
+            if not os.path.exists(file_path):
+                return {}
+
+            # source_dirが指定されない場合はファイルのディレクトリを使用
+            if source_dir is None:
+                source_dir = os.path.dirname(file_path)
+            
+            # メタデータプロセッサを使用してファイルのメタデータを取得
+            metadata = self.metadata_processor.get_complete_metadata(file_path, source_dir)
+            
+            return metadata
+
+        except Exception as e:
+            self.logger.error(f"ファイル '{file_path}' のメタデータ取得中にエラーが発生しました: {str(e)}")
+            return {}

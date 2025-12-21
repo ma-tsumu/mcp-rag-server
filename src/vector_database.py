@@ -842,3 +842,133 @@ class VectorDatabase:
             演算子名をキー、説明を値とする辞書
         """
         return self.filter_query_builder.get_supported_operators()
+
+    def update_metadata_by_file_path(self, file_path: str, metadata: Dict[str, Any]) -> int:
+        """
+        指定されたファイルパスに関連するドキュメントのメタデータのみを更新します。
+
+        Args:
+            file_path: 更新対象のファイルパス
+            metadata: 新しいメタデータ
+
+        Returns:
+            更新されたドキュメント数
+
+        Raises:
+            Exception: 更新に失敗した場合
+        """
+        try:
+            # 接続がない場合は接続
+            if not self.connection:
+                self.connect()
+
+            # カーソルの作成
+            cursor = self.connection.cursor()
+
+            # メタデータをJSONに変換
+            metadata_json = json.dumps(metadata) if metadata else None
+
+            # メタデータのみを更新
+            cursor.execute(
+                """
+                UPDATE documents 
+                SET metadata = %s 
+                WHERE file_path = %s
+                """,
+                (metadata_json, file_path),
+            )
+
+            # 更新された行数を取得
+            updated_rows = cursor.rowcount
+
+            # コミット
+            self.connection.commit()
+
+            if updated_rows > 0:
+                self.logger.info(f"ファイルパス '{file_path}' に関連する {updated_rows} 個のドキュメントのメタデータを更新しました")
+            else:
+                self.logger.warning(f"ファイルパス '{file_path}' に関連するドキュメントが見つかりません")
+
+            return updated_rows
+
+        except Exception as e:
+            # ロールバック
+            if self.connection:
+                self.connection.rollback()
+            self.logger.error(f"メタデータの更新中にエラーが発生しました: {str(e)}")
+            raise
+
+        finally:
+            # カーソルを閉じる
+            if "cursor" in locals() and cursor:
+                cursor.close()
+
+    def batch_update_metadata(self, file_metadata_pairs: List[Dict[str, Any]]) -> int:
+        """
+        複数のファイルのメタデータを一括更新します。
+
+        Args:
+            file_metadata_pairs: ファイルパスとメタデータのペアのリスト
+                各要素は以下の形式: {"file_path": str, "metadata": Dict[str, Any]}
+
+        Returns:
+            更新されたドキュメント数の合計
+
+        Raises:
+            Exception: 更新に失敗した場合
+        """
+        if not file_metadata_pairs:
+            self.logger.warning("更新するメタデータがありません")
+            return 0
+
+        try:
+            # 接続がない場合は接続
+            if not self.connection:
+                self.connect()
+
+            # カーソルの作成
+            cursor = self.connection.cursor()
+
+            total_updated = 0
+
+            # バッチ更新
+            for pair in file_metadata_pairs:
+                file_path = pair["file_path"]
+                metadata = pair["metadata"]
+                
+                # メタデータをJSONに変換
+                metadata_json = json.dumps(metadata) if metadata else None
+
+                # メタデータのみを更新
+                cursor.execute(
+                    """
+                    UPDATE documents 
+                    SET metadata = %s 
+                    WHERE file_path = %s
+                    """,
+                    (metadata_json, file_path),
+                )
+
+                updated_rows = cursor.rowcount
+                total_updated += updated_rows
+
+                if updated_rows > 0:
+                    self.logger.debug(f"ファイルパス '{file_path}' に関連する {updated_rows} 個のドキュメントのメタデータを更新")
+
+            # コミット
+            self.connection.commit()
+            self.logger.info(f"合計 {total_updated} 個のドキュメントのメタデータを一括更新しました")
+
+            return total_updated
+
+        except Exception as e:
+            # ロールバック
+            if self.connection:
+                self.connection.rollback()
+            self.logger.error(f"メタデータの一括更新中にエラーが発生しました: {str(e)}")
+            raise
+
+        finally:
+            # カーソルを閉じる
+            if "cursor" in locals() and cursor:
+                cursor.close()

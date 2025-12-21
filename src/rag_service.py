@@ -117,17 +117,17 @@ class RAGService:
             self.logger.info(f"{len(chunks)} チャンクをデータベースに挿入しています...")
             documents = []
             for i, chunk in enumerate(chunks):
-                # 既存のメタデータフィールドを保持し、チャンクのメタデータをマージ
+                # チャンクに含まれているメタデータをそのまま使用
+                chunk_metadata = chunk.get("metadata", {})
+                
+                # 追加の基本メタデータフィールドを設定（チャンクメタデータが優先）
                 base_metadata = {
                     "file_name": os.path.basename(chunk["file_path"]),
                     "directory": os.path.dirname(chunk["file_path"]),
                     "original_file_path": chunk.get("original_file_path", ""),
-                    "directory_suffix": chunk.get("metadata", {}).get("directory_suffix", ""),
                 }
                 
-                # チャンクに含まれているカスタムメタデータを統合
-                chunk_metadata = chunk.get("metadata", {})
-                # カスタムメタデータが優先されるようにマージ
+                # 基本メタデータの上にチャンクメタデータを重ねる（チャンクメタデータが優先）
                 merged_metadata = {**base_metadata, **chunk_metadata}
                 
                 documents.append(
@@ -423,3 +423,110 @@ class RAGService:
         except Exception as e:
             self.logger.error(f"メタデータファイルの検証中にエラーが発生しました: {str(e)}")
             raise
+
+    def update_metadata_only(self, source_dir: str, dry_run: bool = False) -> Dict[str, Any]:
+        """
+        既存ドキュメントのメタデータのみを更新します。
+
+        Args:
+            source_dir: メタデータを読み込むソースディレクトリのパス
+            dry_run: 実際の更新を行わず、更新対象のみを表示するかどうか
+
+        Returns:
+            更新結果
+                - updated_count: 更新されたドキュメント数
+                - file_count: 更新対象のファイル数
+                - processing_time: 処理時間（秒）
+                - success: 成功したかどうか
+                - error: エラーメッセージ（エラーが発生した場合）
+                - dry_run: ドライランモードかどうか
+                - updates: 更新対象の詳細（ドライランモードの場合）
+        """
+        start_time = time.time()
+        updated_count = 0
+        file_count = 0
+        
+        try:
+            self.logger.info(f"ディレクトリ '{source_dir}' からメタデータを読み込んでメタデータのみ更新しています...")
+            
+            # 1. ソースディレクトリからファイルを取得
+            files = self.document_processor.get_files_in_directory(source_dir)
+            if not files:
+                return {
+                    "updated_count": 0,
+                    "file_count": 0,
+                    "processing_time": time.time() - start_time,
+                    "success": True,
+                    "message": f"ディレクトリ '{source_dir}' 内に対象ファイルが見つかりません",
+                    "dry_run": dry_run
+                }
+
+            # 2. 各ファイルのメタデータを取得し、更新リストを構築
+            update_pairs = []
+            dry_run_info = []
+            
+            for file_path in files:
+                try:
+                    # ファイルのメタデータを取得（source_dirを渡す）
+                    file_metadata = self.document_processor.metadata_processor.get_complete_metadata(file_path, source_dir)
+                    
+                    if file_metadata:
+                        update_pairs.append({
+                            "file_path": file_path,
+                            "metadata": file_metadata
+                        })
+                        
+                        if dry_run:
+                            dry_run_info.append({
+                                "file_path": file_path,
+                                "metadata": file_metadata
+                            })
+                        
+                        file_count += 1
+                        
+                except Exception as e:
+                    self.logger.warning(f"ファイル '{file_path}' のメタデータ取得でエラー: {str(e)}")
+                    continue
+
+            # 3. ドライランの場合は更新対象を表示して終了
+            if dry_run:
+                processing_time = time.time() - start_time
+                self.logger.info(f"ドライラン完了: {file_count} ファイルの更新対象を特定しました")
+                return {
+                    "updated_count": 0,
+                    "file_count": file_count,
+                    "processing_time": processing_time,
+                    "success": True,
+                    "message": f"{file_count} ファイルが更新対象として特定されました",
+                    "dry_run": True,
+                    "updates": dry_run_info
+                }
+
+            # 4. 実際にメタデータを更新
+            if update_pairs:
+                updated_count = self.vector_database.batch_update_metadata(update_pairs)
+                
+            processing_time = time.time() - start_time
+            self.logger.info(f"メタデータの更新が完了しました（{updated_count} ドキュメント、{processing_time:.2f} 秒）")
+            
+            return {
+                "updated_count": updated_count,
+                "file_count": file_count,
+                "processing_time": processing_time,
+                "success": True,
+                "message": f"{updated_count} ドキュメントのメタデータを更新しました",
+                "dry_run": False
+            }
+
+        except Exception as e:
+            processing_time = time.time() - start_time
+            self.logger.error(f"メタデータ更新中にエラーが発生しました: {str(e)}")
+            
+            return {
+                "updated_count": updated_count,
+                "file_count": file_count,
+                "processing_time": processing_time,
+                "success": False,
+                "error": str(e),
+                "dry_run": dry_run
+            }

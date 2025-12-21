@@ -101,12 +101,22 @@ class MetadataProcessor:
                     metadata_data = self.load_metadata_file(str(metadata_path))
                     
                     # フォルダレベルメタデータをマージ（深いマージ）
-                    if "metadata" in metadata_data:
+                    # metadata キーがある場合はそれを使用、ない場合は直接的な構造を使用
+                    folder_metadata = metadata_data.get("metadata", {})
+                    
+                    # 直接的なメタデータフィールド（metadata キー外）も収集
+                    direct_metadata = {k: v for k, v in metadata_data.items() 
+                                     if k not in ["files", "metadata"] and not k.startswith("directory_")}
+                    
+                    # フォルダメタデータと直接メタデータをマージ
+                    combined_folder_metadata = self._deep_merge(folder_metadata, direct_metadata)
+                    
+                    if combined_folder_metadata:
                         hierarchical_metadata = self._deep_merge(
                             hierarchical_metadata, 
-                            metadata_data["metadata"]
+                            combined_folder_metadata
                         )
-                        self.logger.debug(f"ディレクトリ '{dir_path}' のメタデータをマージしました")
+                        self.logger.debug(f"ディレクトリ '{dir_path}' のメタデータをマージしました: {list(combined_folder_metadata.keys())}")
                     
                 except Exception as e:
                     self.logger.error(f"ディレクトリ '{dir_path}' のメタデータ読み込みに失敗しました: {str(e)}")
