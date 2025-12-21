@@ -9,6 +9,7 @@ import sys
 import os
 import argparse
 import logging
+import json
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -278,6 +279,227 @@ def get_document_count():
         sys.exit(1)
 
 
+def search_documents(query, filters=None, limit=5, source_dir=None, show_metadata=False):
+    """
+    ドキュメント検索を実行する
+    
+    Args:
+        query: 検索クエリ
+        filters: フィルタ辞書
+        limit: 返す結果の数
+        source_dir: ソースディレクトリのパス
+        show_metadata: メタデータを表示するかどうか
+    """
+    logger = setup_logging()
+    logger.info(f"クエリ '{query}' で検索を実行しています...")
+    
+    # 環境変数の読み込み
+    load_dotenv()
+    
+    # RAGサービスの作成
+    rag_service = create_rag_service_from_env()
+    
+    try:
+        # ドキュメント数を確認
+        doc_count = rag_service.get_document_count()
+        if doc_count == 0:
+            print("エラー: インデックスにドキュメントが存在しません")
+            print("CLIコマンド `uv run python -m src.cli index` を使用してドキュメントをインデックス化してください")
+            sys.exit(1)
+        
+        # 検索を実行
+        results = rag_service.search(query, limit=limit, filters=filters)
+        
+        if not results:
+            print(f"クエリ '{query}' に一致する結果が見つかりませんでした")
+            return
+        
+        # 結果を表示
+        filter_info = f" (フィルタ: {json.dumps(filters, ensure_ascii=False)})" if filters else ""
+        print(f"検索結果: '{query}'{filter_info} ({len(results)} 件)")
+        print("=" * 80)
+        
+        for i, result in enumerate(results[:limit], 1):
+            file_name = os.path.basename(result['file_path'])
+            similarity = result.get('similarity', 0) * 100
+            
+            print(f"\n[{i}] {file_name} (類似度: {similarity:.2f}%)")
+            print(f"チャンク: {result['chunk_index']}")
+            
+            if show_metadata and result.get('metadata'):
+                print(f"メタデータ: {json.dumps(result['metadata'], ensure_ascii=False, indent=2)}")
+            
+            print(f"内容:\n{result['content']}")
+            print("-" * 40)
+        
+        logger.info(f"検索が完了しました: {len(results)} 件の結果")
+        
+    except Exception as e:
+        logger.error(f"検索中にエラーが発生しました: {str(e)}")
+        print(f"検索中にエラーが発生しました: {str(e)}")
+        sys.exit(1)
+
+
+def validate_metadata(source_dir):
+    """
+    メタデータファイルを検証する
+    
+    Args:
+        source_dir: ソースディレクトリのパス
+    """
+    logger = setup_logging()
+    logger.info(f"ディレクトリ '{source_dir}' のメタデータファイルを検証しています...")
+    
+    # 環境変数の読み込み
+    load_dotenv()
+    
+    # ディレクトリの存在確認
+    if not os.path.exists(source_dir):
+        logger.error(f"ディレクトリ '{source_dir}' が見つかりません")
+        print(f"エラー: ディレクトリ '{source_dir}' が見つかりません")
+        sys.exit(1)
+    
+    # RAGサービスの作成
+    rag_service = create_rag_service_from_env()
+    
+    try:
+        # メタデータファイルを検証
+        validation_results = rag_service.validate_metadata_files(source_dir)
+        
+        if not validation_results:
+            print(f"✅ ディレクトリ '{source_dir}' 内の全てのメタデータファイルは正常です")
+            logger.info("メタデータファイルの検証が成功しました")
+            return
+        
+        # エラーがある場合は表示
+        print(f"❌ ディレクトリ '{source_dir}' 内で {len(validation_results)} 個のメタデータファイルにエラーが見つかりました:")
+        print("=" * 80)
+        
+        for file_path, errors in validation_results.items():
+            relative_path = os.path.relpath(file_path, source_dir)
+            print(f"\n📄 ファイル: {relative_path}")
+            for error in errors:
+                print(f"  - {error}")
+        
+        print("\n" + "=" * 80)
+        print("メタデータファイルを修正してから再度検証してください")
+        logger.error(f"メタデータファイルの検証で {len(validation_results)} 個のエラーが見つかりました")
+        sys.exit(1)
+        
+    except Exception as e:
+        logger.error(f"メタデータ検証中にエラーが発生しました: {str(e)}")
+        print(f"メタデータ検証中にエラーが発生しました: {str(e)}")
+        sys.exit(1)
+
+
+def show_metadata_fields(source_dir=None, from_database=True):
+    """
+    利用可能なメタデータフィールド情報を表示する
+    
+    Args:
+        source_dir: ソースディレクトリのパス
+        from_database: データベースから取得するかどうか
+    """
+    logger = setup_logging()
+    
+    if from_database:
+        logger.info("データベースからメタデータフィールド情報を取得しています...")
+    else:
+        logger.info(f"ディレクトリ '{source_dir}' からメタデータフィールド情報を取得しています...")
+    
+    # 環境変数の読み込み
+    load_dotenv()
+    
+    # RAGサービスの作成
+    rag_service = create_rag_service_from_env()
+    
+    try:
+        # メタデータフィールド情報を取得
+        if from_database:
+            fields_info = rag_service.get_available_metadata_fields()
+            source_info = "データベース"
+        else:
+            if not source_dir:
+                print("エラー: ファイルシステムから取得する場合は --source-dir パラメータが必要です")
+                sys.exit(1)
+            fields_info = rag_service.get_available_metadata_fields(source_dir=source_dir, from_database=False)
+            source_info = f"ディレクトリ '{source_dir}'"
+        
+        # サポートされているフィルタ演算子も取得
+        operators = rag_service.get_supported_filter_operators()
+        
+        if not fields_info:
+            print(f"{source_info} にメタデータフィールドが見つかりませんでした")
+            return
+        
+        # 結果を表示
+        print(f"利用可能なメタデータフィールド ({source_info}):")
+        print("=" * 80)
+        
+        for field_name, stats in fields_info.items():
+            examples = ", ".join(stats.get("examples", [])[:3])  # 最大3個の例を表示
+            if len(stats.get("examples", [])) > 3:
+                examples += "..."
+            
+            print(f"📋 {field_name}:")
+            print(f"   型: {stats.get('type', 'unknown')}")
+            print(f"   出現回数: {stats.get('count', 0)}")
+            print(f"   例: {examples}")
+            print()
+        
+        # サポートされているフィルタ演算子を表示
+        print("サポートされているフィルタ演算子:")
+        print("=" * 80)
+        for op_name, description in operators.items():
+            print(f"🔧 {op_name}: {description}")
+        
+        print("\nフィルタの使用例:")
+        print("-" * 40)
+        example_filter = {
+            "organization": "3GPP",
+            "document_type": {"in": ["specification", "report"]},
+            "title": {"contains": "MIMO"}
+        }
+        print(json.dumps(example_filter, ensure_ascii=False, indent=2))
+        
+        logger.info(f"メタデータフィールド情報を取得しました: {len(fields_info)} 個のフィールド")
+        
+    except Exception as e:
+        logger.error(f"メタデータフィールド情報の取得中にエラーが発生しました: {str(e)}")
+        print(f"メタデータフィールド情報の取得中にエラーが発生しました: {str(e)}")
+        sys.exit(1)
+
+
+def parse_filters(args):
+    """
+    コマンドライン引数からフィルタを解析する
+    
+    Args:
+        args: argparse.Namespaceオブジェクト
+        
+    Returns:
+        dict: 解析されたフィルタ辞書（Noneの場合もあり）
+    """
+    filters = None
+    
+    if args.filter_json:
+        try:
+            filters = json.loads(args.filter_json)
+        except json.JSONDecodeError as e:
+            print(f"エラー: 不正なJSONフォーマットです: {str(e)}")
+            sys.exit(1)
+    elif args.filter:
+        filters = {}
+        for f in args.filter:
+            if "=" not in f:
+                print(f"エラー: フィルタは 'key=value' の形式で指定してください: {f}")
+                sys.exit(1)
+            key, value = f.split("=", 1)
+            filters[key.strip()] = value.strip()
+    
+    return filters
+
+
 def main():
     """
     メイン関数
@@ -308,6 +530,33 @@ def main():
     # countコマンド
     subparsers.add_parser("count", help="インデックス内のドキュメント数を取得する")
 
+    # searchコマンド
+    search_parser = subparsers.add_parser("search", help="ドキュメントを検索する")
+    search_parser.add_argument("query", help="検索クエリ")
+    search_parser.add_argument("--limit", "-l", type=int, default=5, help="返す結果の数（デフォルト: 5）")
+    search_parser.add_argument("--filter", "-f", action="append", help="フィルタ（key=value形式、複数指定可能）")
+    search_parser.add_argument("--filter-json", help="JSONフォーマットでフィルタを指定")
+    search_parser.add_argument("--show-metadata", "-m", action="store_true", help="メタデータを表示する")
+
+    # validate-metadataコマンド
+    validate_parser = subparsers.add_parser("validate-metadata", help="メタデータファイルを検証する")
+    validate_parser.add_argument(
+        "--source-dir",
+        "-s",
+        default=os.environ.get("SOURCE_DIR", "./data/source"),
+        help="ソースディレクトリのパス",
+    )
+
+    # show-fieldsコマンド
+    fields_parser = subparsers.add_parser("show-fields", help="利用可能なメタデータフィールド情報を表示する")
+    fields_parser.add_argument("--from-files", action="store_true", help="ファイルシステムから取得する（デフォルト: データベース）")
+    fields_parser.add_argument(
+        "--source-dir",
+        "-s",
+        default=os.environ.get("SOURCE_DIR", "./data/source"),
+        help="ソースディレクトリのパス（--from-files使用時）",
+    )
+
     args = parser.parse_args()
 
     # コマンドに応じた処理を実行
@@ -317,6 +566,13 @@ def main():
         index_documents(args.directory, args.chunk_size, args.chunk_overlap, args.incremental)
     elif args.command == "count":
         get_document_count()
+    elif args.command == "search":
+        filters = parse_filters(args)
+        search_documents(args.query, filters, args.limit, show_metadata=args.show_metadata)
+    elif args.command == "validate-metadata":
+        validate_metadata(args.source_dir)
+    elif args.command == "show-fields":
+        show_metadata_fields(source_dir=args.source_dir if args.from_files else None, from_database=not args.from_files)
     else:
         parser.print_help()
         sys.exit(1)

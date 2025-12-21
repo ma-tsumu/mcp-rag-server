@@ -8,7 +8,7 @@ RAGサービスモジュール
 import os
 import time
 import logging
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 from .document_processor import DocumentProcessor
 from .embedding_generator import EmbeddingGenerator
@@ -117,6 +117,19 @@ class RAGService:
             self.logger.info(f"{len(chunks)} チャンクをデータベースに挿入しています...")
             documents = []
             for i, chunk in enumerate(chunks):
+                # 既存のメタデータフィールドを保持し、チャンクのメタデータをマージ
+                base_metadata = {
+                    "file_name": os.path.basename(chunk["file_path"]),
+                    "directory": os.path.dirname(chunk["file_path"]),
+                    "original_file_path": chunk.get("original_file_path", ""),
+                    "directory_suffix": chunk.get("metadata", {}).get("directory_suffix", ""),
+                }
+                
+                # チャンクに含まれているカスタムメタデータを統合
+                chunk_metadata = chunk.get("metadata", {})
+                # カスタムメタデータが優先されるようにマージ
+                merged_metadata = {**base_metadata, **chunk_metadata}
+                
                 documents.append(
                     {
                         "document_id": chunk["document_id"],
@@ -124,12 +137,7 @@ class RAGService:
                         "file_path": chunk["file_path"],
                         "chunk_index": chunk["chunk_index"],
                         "embedding": embeddings[i],
-                        "metadata": {
-                            "file_name": os.path.basename(chunk["file_path"]),
-                            "directory": os.path.dirname(chunk["file_path"]),
-                            "original_file_path": chunk.get("original_file_path", ""),
-                            "directory_suffix": chunk.get("metadata", {}).get("directory_suffix", ""),
-                        },
+                        "metadata": merged_metadata,  # 既存+カスタムメタデータを使用
                     }
                 )
 
@@ -153,7 +161,7 @@ class RAGService:
             return {"document_count": document_count, "processing_time": processing_time, "success": False, "error": str(e)}
 
     def search(
-        self, query: str, limit: int = 5, with_context: bool = False, context_size: int = 1, full_document: bool = False
+        self, query: str, limit: int = 5, with_context: bool = False, context_size: int = 1, full_document: bool = False, filters: Optional[Dict[str, Any]] = None
     ) -> List[Dict[str, Any]]:
         """
         ベクトル検索を行います。
@@ -164,6 +172,7 @@ class RAGService:
             with_context: 前後のチャンクも取得するかどうか（デフォルト: False）
             context_size: 前後に取得するチャンク数（デフォルト: 1）
             full_document: ドキュメント全体を取得するかどうか（デフォルト: False）
+            filters: メタデータフィルタ（オプション）
 
         Returns:
             検索結果のリスト（関連度順）
@@ -181,8 +190,9 @@ class RAGService:
             query_embedding = self.embedding_generator.generate_search_embedding(query)
 
             # ベクトル検索
-            self.logger.info(f"クエリ '{query}' でベクトル検索を実行しています...")
-            results = self.vector_database.search(query_embedding, limit)
+            filter_info = f" (フィルタ: {filters})" if filters else ""
+            self.logger.info(f"クエリ '{query}' でベクトル検索を実行しています...{filter_info}")
+            results = self.vector_database.search(query_embedding, limit, filters)
 
             # 前後のチャンクも取得する場合
             if with_context and context_size > 0:
@@ -342,4 +352,74 @@ class RAGService:
 
         except Exception as e:
             self.logger.error(f"ドキュメント数の取得中にエラーが発生しました: {str(e)}")
+            raise
+    
+    def get_available_metadata_fields(self, source_dir: str = None, from_database: bool = True) -> Dict[str, Any]:
+        """
+        利用可能なメタデータフィールド情報を取得します。
+        
+        Args:
+            source_dir: ソースディレクトリのパス（ファイルシステムから取得する場合）
+            from_database: データベースから取得するかどうか（デフォルト: True）
+            
+        Returns:
+            利用可能なメタデータフィールドの統計情報
+        """
+        try:
+            if from_database:
+                # データベースから取得
+                self.logger.info("データベースからメタデータフィールド情報を取得しています...")
+                fields_info = self.vector_database.get_metadata_fields_from_db()
+                self.logger.info(f"データベースからメタデータフィールド情報を取得しました: {len(fields_info)} 個のフィールド")
+                return fields_info
+            elif source_dir:
+                # ファイルシステムから取得
+                self.logger.info(f"ディレクトリ '{source_dir}' のメタデータフィールド情報を取得しています...")
+                fields_info = self.document_processor.get_available_metadata_fields(source_dir)
+                self.logger.info(f"ファイルシステムからメタデータフィールド情報を取得しました: {len(fields_info)} 個のフィールド")
+                return fields_info
+            else:
+                raise ValueError("source_dirまたはfrom_database=Trueのいずれかが必要です")
+        except Exception as e:
+            self.logger.error(f"メタデータフィールド情報の取得中にエラーが発生しました: {str(e)}")
+            raise
+    
+    def get_supported_filter_operators(self) -> Dict[str, str]:
+        """
+        サポートされているフィルタ演算子の一覧を取得します。
+        
+        Returns:
+            演算子名をキー、説明を値とする辞書
+        """
+        try:
+            operators = self.vector_database.get_supported_filter_operators()
+            self.logger.info(f"サポート対象フィルタ演算子: {len(operators)} 個")
+            return operators
+        except Exception as e:
+            self.logger.error(f"フィルタ演算子情報の取得中にエラーが発生しました: {str(e)}")
+            raise
+    
+    def validate_metadata_files(self, source_dir: str) -> Dict[str, Any]:
+        """
+        ソースディレクトリ内のメタデータファイルを検証します。
+        
+        Args:
+            source_dir: ソースディレクトリのパス
+            
+        Returns:
+            検証結果（エラーがある場合はファイルパスをキーとするエラー辞書、ない場合は空辞書）
+        """
+        try:
+            self.logger.info(f"ディレクトリ '{source_dir}' のメタデータファイルを検証しています...")
+            validation_results = self.document_processor.validate_metadata_files(source_dir)
+            
+            if validation_results:
+                error_count = len(validation_results)
+                self.logger.warning(f"メタデータファイルの検証で {error_count} 個のエラーが見つかりました")
+            else:
+                self.logger.info("メタデータファイルの検証に成功しました")
+            
+            return validation_results
+        except Exception as e:
+            self.logger.error(f"メタデータファイルの検証中にエラーが発生しました: {str(e)}")
             raise

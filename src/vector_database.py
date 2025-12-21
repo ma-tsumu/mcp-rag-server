@@ -10,6 +10,7 @@ import json
 import os
 from dotenv import load_dotenv
 from typing import List, Dict, Any, Optional
+from .filter_query_builder import FilterQueryBuilder
 
 # .envの読み込み
 load_dotenv()
@@ -47,6 +48,9 @@ class VectorDatabase:
         # 接続パラメータの保存
         self.connection_params = connection_params
         self.connection = None
+        
+        # フィルタクエリビルダーの初期化
+        self.filter_query_builder = FilterQueryBuilder()
 
     def connect(self) -> None:
         """
@@ -269,13 +273,14 @@ class VectorDatabase:
             if "cursor" in locals() and cursor:
                 cursor.close()
 
-    def search(self, query_embedding: List[float], limit: int = 5) -> List[Dict[str, Any]]:
+    def search(self, query_embedding: List[float], limit: int = 5, filters: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         """
         ベクトル検索を行います。
 
         Args:
             query_embedding: クエリのエンベディング
             limit: 返す結果の数（デフォルト: 5）
+            filters: メタデータフィルタ（オプション）
 
         Returns:
             検索結果のリスト（関連度順）
@@ -295,9 +300,8 @@ class VectorDatabase:
             embedding_str = str(query_embedding)
             embedding_array = f"ARRAY{embedding_str}::vector"
 
-            # ベクトル検索
-            cursor.execute(
-                f"""
+            # ベースクエリ
+            base_query = f"""
                 SELECT
                     document_id,
                     content,
@@ -307,14 +311,40 @@ class VectorDatabase:
                     1 - (embedding <=> {embedding_array}) AS similarity
                 FROM
                     documents
-                WHERE
-                    embedding IS NOT NULL
-                ORDER BY
-                    embedding <=> {embedding_array}
-                LIMIT %s;
-                """,
-                (limit,),
-            )
+            """
+            
+            # フィルタがある場合とない場合で処理を分ける
+            if filters:
+                # フィルタの検証
+                validation_errors = self.filter_query_builder.validate_filters(filters)
+                if validation_errors:
+                    raise ValueError(f"フィルタの検証エラー: {', '.join(validation_errors)}")
+                
+                # WHERE句とパラメータを構築
+                filter_where, filter_params = self.filter_query_builder.build_where_clause(filters)
+                if filter_where and filter_params:
+                    # フィルタがある場合 - %sスタイルで統一
+                    where_clause = f"WHERE embedding IS NOT NULL AND ({filter_where.replace('WHERE ', '')})"
+                    query = f"{base_query} {where_clause} ORDER BY embedding <=> {embedding_array} LIMIT %s"
+                    params = tuple(filter_params) + (limit,)
+                    
+                    self.logger.debug(f"フィルタ付きクエリ: {query}")
+                    self.logger.debug(f"パラメータ: {params}")
+                    cursor.execute(query, params)
+                else:
+                    # フィルタが空の場合は通常の検索
+                    query = f"{base_query} WHERE embedding IS NOT NULL ORDER BY embedding <=> {embedding_array} LIMIT %s"
+                    
+                    self.logger.debug(f"通常クエリ: {query}")
+                    self.logger.debug(f"パラメータ: ({limit},)")
+                    cursor.execute(query, (limit,))
+            else:
+                # フィルタがない場合は通常の検索
+                query = f"{base_query} WHERE embedding IS NOT NULL ORDER BY embedding <=> {embedding_array} LIMIT %s"
+                
+                self.logger.debug(f"通常クエリ: {query}")
+                self.logger.debug(f"パラメータ: ({limit},)")
+                cursor.execute(query, (limit,))
 
             # 結果の取得
             results = []
@@ -345,7 +375,8 @@ class VectorDatabase:
                     }
                 )
 
-            self.logger.info(f"クエリに対して {len(results)} 件の結果が見つかりました")
+            filter_info = f" (フィルタ: {filters})" if filters else ""
+            self.logger.info(f"クエリに対して {len(results)} 件の結果が見つかりました{filter_info}")
             return results
 
         except Exception as e:
@@ -707,3 +738,107 @@ class VectorDatabase:
             # カーソルを閉じる
             if "cursor" in locals() and cursor:
                 cursor.close()
+    
+    def get_metadata_fields_from_db(self) -> Dict[str, Any]:
+        """
+        データベースに保存されているメタデータから利用可能なフィールド情報を取得します。
+        
+        Returns:
+            フィールド名をキー、統計情報を値とする辞書
+        """
+        try:
+            # 接続がない場合は接続
+            if not self.connection:
+                self.connect()
+
+            # カーソルの作成
+            cursor = self.connection.cursor()
+
+            # 全てのメタデータを取得
+            cursor.execute(
+                """
+                SELECT metadata
+                FROM documents
+                WHERE metadata IS NOT NULL
+                """
+            )
+
+            field_stats = {}
+            for row in cursor.fetchall():
+                metadata_json = row[0]
+                
+                # メタデータをJSONからデコード
+                if metadata_json:
+                    if isinstance(metadata_json, str):
+                        try:
+                            metadata = json.loads(metadata_json)
+                        except json.JSONDecodeError:
+                            continue
+                    else:
+                        metadata = metadata_json
+                    
+                    # フィールド統計を収集
+                    self._collect_field_stats_from_metadata(metadata, field_stats)
+
+            # setをlistに変換（JSON化可能にするため）
+            for field_name in field_stats:
+                if isinstance(field_stats[field_name]["examples"], set):
+                    field_stats[field_name]["examples"] = list(field_stats[field_name]["examples"])
+            
+            self.logger.info(f"データベースから {len(field_stats)} 個のメタデータフィールドを取得しました")
+            return field_stats
+
+        except psycopg2.errors.UndefinedTable:
+            # テーブルが存在しない場合は空の辞書を返す
+            self.connection.rollback()
+            self.logger.info("documentsテーブルが存在しないため、メタデータフィールドは空です")
+            return {}
+        except Exception as e:
+            self.logger.error(f"メタデータフィールドの取得中にエラーが発生しました: {str(e)}")
+            raise
+        finally:
+            # カーソルを閉じる
+            if "cursor" in locals() and cursor:
+                cursor.close()
+    
+    def _collect_field_stats_from_metadata(self, metadata: Dict[str, Any], field_stats: Dict[str, Any]) -> None:
+        """
+        メタデータから統計情報を収集します（内部メソッド）。
+        
+        Args:
+            metadata: メタデータ辞書
+            field_stats: 統計情報を格納する辞書
+        """
+        for field_name, field_value in metadata.items():
+            if field_name not in field_stats:
+                field_stats[field_name] = {
+                    "count": 0,
+                    "type": type(field_value).__name__,
+                    "examples": set()
+                }
+            
+            field_stats[field_name]["count"] += 1
+            
+            # 値の例を収集（文字列化して保存、最大5個まで）
+            examples = field_stats[field_name]["examples"]
+            if isinstance(examples, set):
+                examples_container = examples
+            else:
+                # 既にlistに変換済みの場合はsetに戻す
+                examples_container = set(examples)
+                field_stats[field_name]["examples"] = examples_container
+            
+            if len(examples_container) < 5:
+                if isinstance(field_value, (str, int, float, bool)):
+                    examples_container.add(str(field_value))
+                elif isinstance(field_value, (list, dict)):
+                    examples_container.add(str(type(field_value).__name__))
+    
+    def get_supported_filter_operators(self) -> Dict[str, str]:
+        """
+        サポートされているフィルタ演算子の一覧を取得します。
+        
+        Returns:
+            演算子名をキー、説明を値とする辞書
+        """
+        return self.filter_query_builder.get_supported_operators()

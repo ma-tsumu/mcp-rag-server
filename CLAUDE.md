@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## プロジェクト概要
 
-MCP RAG Serverは、Model Context Protocol (MCP)とRAG (Retrieval-Augmented Generation)機能を実装したPythonサーバーです。複数のドキュメント形式に対応したベクトル検索システムを提供します。
+MCP RAG Serverは、Model Context Protocol (MCP)とRAG (Retrieval-Augmented Generation)機能を実装したPythonサーバーです。複数のドキュメント形式に対応したベクトル検索システムを提供し、Phase 2でメタデータフィルタリング機能を追加しました。
 
 ## 主要コマンド
 
@@ -40,6 +40,28 @@ uv run python -m src.cli clear
 
 # ドキュメント数の確認
 uv run python -m src.cli count
+
+# Phase 2: メタデータ機能（フィルタリング検索）
+# ドキュメント検索（基本）
+uv run python -m src.cli search "検索クエリ"
+
+# フィルタ付き検索（key=value形式）
+uv run python -m src.cli search "MIMO" --filter organization=3GPP --filter release=Rel-17
+
+# フィルタ付き検索（JSON形式）
+uv run python -m src.cli search "beamforming" --filter-json '{"organization": "3GPP", "release": {"in": ["Rel-17", "Rel-18"]}}'
+
+# 検索結果にメタデータ表示
+uv run python -m src.cli search "antenna" --show-metadata
+
+# メタデータファイルの検証
+uv run python -m src.cli validate-metadata
+
+# 利用可能なメタデータフィールドの表示（データベースから）
+uv run python -m src.cli show-fields
+
+# 利用可能なメタデータフィールドの表示（ファイルシステムから）
+uv run python -m src.cli show-fields --from-files
 ```
 
 ### テスト実行
@@ -97,10 +119,13 @@ uv run ruff format --check --diff --line-length=127
 
 ### 主要モジュール
 - `src/main.py`: エントリーポイント
-- `src/rag_tools.py`: MCP用の検索ツール定義
+- `src/rag_tools.py`: MCP用の検索ツール定義（3つのツール: search, get_document_count, get_metadata_fields）
 - `src/document_processor.py`: ドキュメント解析とチャンク化
 - `src/embedding_generator.py`: multilingual-e5-largeモデルでの埋め込み生成
 - `src/vector_database.py`: PostgreSQL/pgvectorインターフェース
+- `src/metadata_processor.py`: YAMLメタデータファイルの処理（Phase 2）
+- `src/filter_query_builder.py`: メタデータフィルタクエリ構築（Phase 2）
+- `src/cli.py`: CLI拡張（検索、メタデータ検証等）（Phase 2）
 
 ### データフロー
 1. `data/source/`配下のドキュメントを読み込み
@@ -113,6 +138,51 @@ uv run ruff format --check --diff --line-length=127
 - 差分インデックス: ファイルハッシュで変更検知
 - オーバーラップチャンク: コンテキスト保持のため重複あり
 - 隣接チャンク取得: 検索結果の前後文脈も取得可能
+
+## Phase 2: メタデータ機能（フィルタリング検索）
+
+### メタデータ定義
+`.metadata.yaml`ファイルでフォルダ・ファイル単位のメタデータを定義可能：
+
+```yaml
+# フォルダレベルメタデータ
+metadata:
+  organization: "3GPP"
+  document_type: "specification"
+  release: "Rel-17"
+
+# ファイル固有メタデータ
+files:
+  "38.331.pdf":
+    spec_number: "38.331"
+    title: "NR RRC protocol specification"
+  "23.501.pdf":
+    spec_number: "23.501"
+    title: "5G System architecture"
+```
+
+### 階層的メタデータ継承
+- 親フォルダのメタデータが子フォルダに継承
+- ファイル固有メタデータが最優先で適用
+- 深いマージによる柔軟な構成
+
+### フィルタ演算子
+サポートされている演算子：
+- `eq`: 完全一致（デフォルト）
+- `gt`, `gte`: より大きい、以上
+- `lt`, `lte`: より小さい、以下
+- `in`: 複数値マッチ
+- `contains`: 部分一致（ILIKE）
+
+### MCPツール（3個）
+1. **search**: フィルタ機能付きセマンティック検索
+2. **get_document_count**: インデックス内ドキュメント数取得
+3. **get_metadata_fields**: 利用可能フィールド情報取得
+
+### CLI拡張コマンド
+- `search`: フィルタ付き検索
+- `validate-metadata`: メタデータファイル検証  
+- `show-fields`: 利用可能フィールド表示
 
 ## 環境変数設定
 
@@ -136,6 +206,13 @@ PROCESSED_DIR=data/processed
 - PowerPoint (.pptx)
 - PDF (.pdf)
 - Word (.docx)
+
+## 後方互換性
+Phase 2のメタデータ機能は完全な後方互換性を保持：
+- `.metadata.yaml`ファイルなしでも従来通り動作
+- 既存のMCPツール（search, get_document_count）は変更なしで利用可能
+- 新しいMCPツール（get_metadata_fields）は追加のみ
+- 既存のデータベーススキーマは変更なし（JSONBフィールドを活用）
 
 ## 開発時の注意点
 - 新しいドキュメント形式を追加する場合は`document_processor.py`を拡張

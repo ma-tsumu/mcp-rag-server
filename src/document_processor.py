@@ -13,6 +13,7 @@ import hashlib
 import time
 
 import markitdown
+from .metadata_processor import MetadataProcessor
 
 
 class DocumentProcessor:
@@ -39,6 +40,9 @@ class DocumentProcessor:
         # ロガーの設定
         self.logger = logging.getLogger("document_processor")
         self.logger.setLevel(logging.INFO)
+        
+        # メタデータプロセッサーの初期化
+        self.metadata_processor = MetadataProcessor()
 
     def read_file(self, file_path: str) -> str:
         """
@@ -232,7 +236,7 @@ class DocumentProcessor:
             self.logger.error(f"ファイルレジストリの保存に失敗しました: {str(e)}")
 
     def process_file(
-        self, file_path: str, processed_dir: str, chunk_size: int = 500, overlap: int = 100
+        self, file_path: str, processed_dir: str, chunk_size: int = 500, overlap: int = 100, source_dir: str = None
     ) -> List[Dict[str, Any]]:
         """
         ファイルを処理します。
@@ -242,6 +246,7 @@ class DocumentProcessor:
             processed_dir: 処理済みファイルを保存するディレクトリのパス
             chunk_size: チャンクサイズ（文字数）
             overlap: チャンク間のオーバーラップ（文字数）
+            source_dir: ソースディレクトリのパス（メタデータ処理に必要）
 
         Returns:
             処理結果のリスト（各要素はチャンク情報を含む辞書）
@@ -273,6 +278,17 @@ class DocumentProcessor:
 
             self.logger.info(f"処理済みファイルを保存しました: {processed_file_path}")
 
+            # メタデータを取得（source_dirが指定されている場合のみ）
+            custom_metadata = {}
+            if source_dir:
+                try:
+                    custom_metadata = self.metadata_processor.get_complete_metadata(file_path, source_dir)
+                    if custom_metadata:
+                        self.logger.debug(f"ファイル '{file_path}' のカスタムメタデータを取得しました")
+                except Exception as e:
+                    self.logger.warning(f"ファイル '{file_path}' のメタデータ取得に失敗しました: {str(e)}")
+                    custom_metadata = {}
+
             # チャンクに分割
             chunks = self.split_into_chunks(content, chunk_size, overlap)
 
@@ -280,6 +296,17 @@ class DocumentProcessor:
             results = []
             for i, chunk in enumerate(chunks):
                 document_id = f"{processed_file_name}_{i}"
+                
+                # 基本メタデータを作成
+                base_metadata = {
+                    "file_name": file_path_obj.name,
+                    "directory": str(file_path_obj.parent),
+                    "directory_suffix": dir_suffix,
+                }
+                
+                # カスタムメタデータをマージ（カスタムメタデータが優先）
+                merged_metadata = self.metadata_processor._deep_merge(base_metadata, custom_metadata)
+                
                 results.append(
                     {
                         "document_id": document_id,
@@ -287,11 +314,7 @@ class DocumentProcessor:
                         "file_path": str(processed_file_path),
                         "original_file_path": file_path,
                         "chunk_index": i,
-                        "metadata": {
-                            "file_name": file_path_obj.name,
-                            "directory": str(file_path_obj.parent),
-                            "directory_suffix": dir_suffix,
-                        },
+                        "metadata": merged_metadata,
                     }
                 )
 
@@ -373,7 +396,7 @@ class DocumentProcessor:
         # 各ファイルを処理
         for file_path in files_to_process:
             try:
-                file_results = self.process_file(str(file_path), processed_dir, chunk_size, overlap)
+                file_results = self.process_file(str(file_path), processed_dir, chunk_size, overlap, source_dir)
                 results.extend(file_results)
             except Exception as e:
                 self.logger.error(f"ファイル '{file_path}' の処理中にエラーが発生しました: {str(e)}")
@@ -385,3 +408,35 @@ class DocumentProcessor:
 
         self.logger.info(f"ディレクトリ '{source_dir}' 内のファイルを処理しました（合計 {len(results)} チャンク）")
         return results
+    
+    def get_available_metadata_fields(self, source_dir: str) -> Dict[str, Any]:
+        """
+        利用可能なメタデータフィールド情報を取得します。
+        
+        Args:
+            source_dir: ソースディレクトリのパス
+            
+        Returns:
+            利用可能なメタデータフィールドの統計情報
+        """
+        return self.metadata_processor.get_available_metadata_fields(source_dir)
+    
+    def validate_metadata_files(self, source_dir: str) -> Dict[str, List[str]]:
+        """
+        ソースディレクトリ内の全てのメタデータファイルを検証します。
+        
+        Args:
+            source_dir: ソースディレクトリのパス
+            
+        Returns:
+            ファイルパスをキー、エラーメッセージリストを値とする辞書
+        """
+        validation_results = {}
+        metadata_files = self.metadata_processor.find_metadata_files(source_dir)
+        
+        for metadata_file in metadata_files:
+            errors = self.metadata_processor.validate_metadata_structure(metadata_file)
+            if errors:
+                validation_results[metadata_file] = errors
+            
+        return validation_results

@@ -28,6 +28,7 @@ dependencies = [
     "numpy",
     "markitdown[all]",
     "sentencepiece>=0.2.0",
+    "PyYAML",
 ]
 
 [project.optional-dependencies]
