@@ -29,7 +29,7 @@ def register_rag_tools(server, rag_service: RAGService):
     # 検索ツールの登録
     server.register_tool(
         name="search",
-        description="ベクトル検索を行います。オプショナルでメタデータフィルタが適用されます",
+        description="ベクトル検索を行います。メタデータ条件付き検索（分野・技術・難易度・文書種別などでの絞り込み）を行う場合は、事前にget_metadata_fieldsツールを実行してフィルター可能なメタデータフィールドを確認し、filtersパラメータで条件を指定してください。「メタデータで検索」「条件付きで検索」「フィルタで検索」などの指示があった場合は、まずget_metadata_fieldsツールを使用してから本ツールを実行してください。",
         input_schema={
             "type": "object",
             "properties": {
@@ -83,7 +83,7 @@ def register_rag_tools(server, rag_service: RAGService):
     # メタデータフィールド情報取得ツールの登録
     server.register_tool(
         name="get_metadata_fields",
-        description="利用可能なメタデータフィールド情報を取得",
+        description="【メタデータ検索用】ドキュメント検索で使用可能なメタデータフィールドとフィルター演算子を取得します。特定の分野・技術・難易度・文書種別・章セクション・ページ番号などで絞り込み検索を行いたい場合は、必ずまずこのツールを実行してフィルター可能な条件を確認し、その後searchツールのfiltersパラメータで条件を指定してください。「メタデータで検索」「条件付きで検索」「フィルタで検索」などの指示があった場合は最初にこのツールを使用してください。",
         input_schema={
             "type": "object",
             "properties": {

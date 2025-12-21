@@ -23,10 +23,13 @@ MCP RAG Serverは、Model Context Protocol (MCP)に準拠したRAG（Retrieval-A
   - 前後のチャンク取得機能（コンテキストの連続性を確保）
   - ドキュメント全文取得機能（完全なコンテキストを提供）
   - 差分インデックス化機能（新規・変更ファイルのみを処理）
+  - YAMLベースの階層的メタデータシステム（ユーザ定義のメタデータの付与とメタデータを利用した検索絞り込み）
+  - 高度なフィルタ機能（完全一致、範囲、部分一致、複数値マッチ等）
 
 - **ツール**
   - ベクトル検索ツール（MCP）
   - ドキュメント数取得ツール（MCP）
+  - メタデータフィールド情報取得ツール（MCP）
   - インデックス管理ツール（CLI）
 
 ## 前提条件
@@ -134,6 +137,44 @@ python -m src.cli clear
 python -m src.cli index
 ```
 
+## メタデータシステム（拡張機能）
+
+### メタデータファイルの設定
+
+各ディレクトリに `.metadata.yaml` ファイルを配置することで、ドキュメントに自動的にメタデータを付与できます：
+
+```yaml
+# data/source/.metadata.yaml
+category: "Educational"
+
+# data/source/docs/.metadata.yaml  
+document_type: "technical_guide"
+difficulty: "intermediate"
+
+# data/source/markdown/.metadata.yaml
+document_type: "tutorial"
+difficulty: "beginner"
+
+# ファイル固有のメタデータ（同一ファイル内）
+files:
+  "python_basics.md":
+    topic: "programming"
+    technology: "Python"
+```
+
+### 階層的継承
+
+メタデータは親フォルダから子フォルダに自動継承されるため、効率的な管理が可能です。
+
+### メタデータ検索
+
+メタデータを使用した絞り込み検索が可能です：
+
+```bash
+# CLIでの検索例
+python -m src.cli search "Python" --filter document_type=tutorial --filter difficulty=beginner
+```
+
 ## 使い方
 
 ### MCPサーバーの起動
@@ -198,6 +239,25 @@ python -m src.cli index -i
 python -m src.cli count
 ```
 
+#### メタデータ関連コマンド
+
+```bash
+# 利用可能なメタデータフィールドの表示
+python -m src.cli show-fields
+
+# メタデータファイルの検証
+python -m src.cli validate-metadata
+
+# メタデータのみを更新（ベクトル再計算なし）
+python -m src.cli update-metadata
+
+# ドライランでメタデータ更新対象を確認
+python -m src.cli update-metadata --dry-run
+
+# メタデータ条件付き検索
+python -m src.cli search "検索クエリ" --filter document_type=tutorial --filter difficulty=beginner
+```
+
 ### MCPホストでの設定
 
 MCPホスト（Claude Desktop、Cline、Cursorなど）でこのサーバーを使用するには、以下のような設定を行います。設定するjsonファイルについては、各MCPホストの　ドキュメントを参照してください。
@@ -258,7 +318,12 @@ uvがインストールされていない環境では、通常のPythonを使用
     "limit": 5,
     "with_context": true,
     "context_size": 1,
-    "full_document": false
+    "full_document": false,
+    "filters": {
+      "document_type": "tutorial",
+      "difficulty": "beginner",
+      "topic": "programming"
+    }
   },
   "id": 1
 }
@@ -271,6 +336,7 @@ uvがインストールされていない環境では、通常のPythonを使用
 - `with_context`: 前後のチャンクも取得するかどうか（デフォルト: true）
 - `context_size`: 前後に取得するチャンク数（デフォルト: 1）
 - `full_document`: ドキュメント全体を取得するかどうか（デフォルト: false）
+- `filters`: メタデータフィルタ（オプション、文書タイプ・難易度・トピック等による絞り込み）
 
 #### 検索結果の改善
 
@@ -301,6 +367,21 @@ uvがインストールされていない環境では、通常のPythonを使用
   "method": "get_document_count",
   "params": {},
   "id": 2
+}
+```
+
+### get_metadata_fields
+
+利用可能なメタデータフィールド情報を取得します。メタデータ検索に使用可能なフィールドとフィルタ演算子を確認できます。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "get_metadata_fields",
+  "params": {
+    "from_database": true
+  },
+  "id": 3
 }
 ```
 
@@ -453,8 +534,14 @@ python -m src.cli count
 mcp-rag-server/
 ├── data/
 │   ├── source/        # 原稿ファイル（階層構造対応）
-│   │   ├── markdown/  # マークダウンファイル
-│   │   ├── docs/      # ドキュメントファイル
+│   │   ├── .metadata.yaml     # ルートレベルメタデータ
+│   │   ├── docs/              # 技術ガイド文書
+│   │   │   ├── .metadata.yaml # 技術ガイドメタデータ
+│   │   │   └── database_guide.md
+│   │   ├── markdown/          # チュートリアル文書
+│   │   │   ├── .metadata.yaml # チュートリアルメタデータ
+│   │   │   ├── python_basics.md
+│   │   │   └── machine_learning_basics.md
 │   │   └── slides/    # プレゼンテーションファイル
 │   └── processed/     # 処理済みファイル（テキスト抽出済み）
 │       └── file_registry.json  # 処理済みファイルの情報（差分インデックス用）

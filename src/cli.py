@@ -500,6 +500,86 @@ def parse_filters(args):
     return filters
 
 
+def update_metadata(source_dir, dry_run=False):
+    """
+    既存ドキュメントのメタデータのみを更新する
+    
+    Args:
+        source_dir: ソースディレクトリのパス
+        dry_run: ドライランモード（更新対象の表示のみ）
+    """
+    logger = setup_logging()
+    
+    if dry_run:
+        logger.info(f"ディレクトリ '{source_dir}' のメタデータ更新対象を確認しています（ドライラン）...")
+    else:
+        logger.info(f"ディレクトリ '{source_dir}' のメタデータを更新しています...")
+    
+    # 環境変数の読み込み
+    load_dotenv()
+    
+    # ディレクトリの存在確認
+    if not os.path.exists(source_dir):
+        logger.error(f"ディレクトリ '{source_dir}' が見つかりません")
+        print(f"エラー: ディレクトリ '{source_dir}' が見つかりません")
+        sys.exit(1)
+    
+    # RAGサービスの作成
+    rag_service = create_rag_service_from_env()
+    
+    try:
+        # ドキュメント数を確認
+        doc_count = rag_service.get_document_count()
+        if doc_count == 0:
+            print("エラー: インデックスにドキュメントが存在しません")
+            print("CLIコマンド `uv run python -m src.cli index` を使用してドキュメントをインデックス化してください")
+            sys.exit(1)
+        
+        # メタデータのみ更新を実行
+        result = rag_service.update_metadata_only(source_dir, dry_run=dry_run)
+        
+        if not result["success"]:
+            print(f"メタデータ更新中にエラーが発生しました: {result['error']}")
+            logger.error(f"メタデータ更新エラー: {result['error']}")
+            sys.exit(1)
+        
+        # 結果を表示
+        if dry_run:
+            print(f"📋 メタデータ更新対象: {result['file_count']} ファイル")
+            print(f"処理時間: {result['processing_time']:.2f} 秒")
+            print("=" * 80)
+            
+            if result.get('updates'):
+                print("\n更新対象の詳細:")
+                for i, update_info in enumerate(result['updates'][:10], 1):  # 最初の10件のみ表示
+                    print(f"\n[{i}] {os.path.basename(update_info['file_path'])}")
+                    print(f"    パス: {update_info['file_path']}")
+                    if update_info['metadata']:
+                        print("    メタデータ:")
+                        for key, value in update_info['metadata'].items():
+                            print(f"      {key}: {value}")
+                    else:
+                        print("    メタデータ: なし")
+                
+                if len(result['updates']) > 10:
+                    print(f"\n... 他 {len(result['updates']) - 10} ファイル")
+                    
+            print("\n" + "=" * 80)
+            print("💡 実際に更新するには --dry-run オプションを外して実行してください")
+        else:
+            print(f"✅ メタデータ更新が完了しました")
+            print(f"- 対象ファイル数: {result['file_count']} ファイル")
+            print(f"- 更新ドキュメント数: {result['updated_count']} ドキュメント")
+            print(f"- 処理時間: {result['processing_time']:.2f} 秒")
+            
+        logger.info(result['message'])
+        
+    except Exception as e:
+        logger.error(f"メタデータ更新中にエラーが発生しました: {str(e)}")
+        print(f"メタデータ更新中にエラーが発生しました: {str(e)}")
+        sys.exit(1)
+
+
 def main():
     """
     メイン関数
@@ -557,6 +637,16 @@ def main():
         help="ソースディレクトリのパス（--from-files使用時）",
     )
 
+    # update-metadataコマンド
+    update_parser = subparsers.add_parser("update-metadata", help="既存ドキュメントのメタデータのみを更新する")
+    update_parser.add_argument(
+        "--source-dir",
+        "-s",
+        default=os.environ.get("SOURCE_DIR", "./data/source"),
+        help="メタデータを読み込むソースディレクトリのパス",
+    )
+    update_parser.add_argument("--dry-run", "-n", action="store_true", help="実際の更新を行わず、更新対象のみを表示する")
+
     args = parser.parse_args()
 
     # コマンドに応じた処理を実行
@@ -573,6 +663,8 @@ def main():
         validate_metadata(args.source_dir)
     elif args.command == "show-fields":
         show_metadata_fields(source_dir=args.source_dir if args.from_files else None, from_database=not args.from_files)
+    elif args.command == "update-metadata":
+        update_metadata(args.source_dir, dry_run=args.dry_run)
     else:
         parser.print_help()
         sys.exit(1)
